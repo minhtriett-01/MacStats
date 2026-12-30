@@ -17,10 +17,19 @@ public final class TelemetryEngine: ObservableObject {
     @Published public private(set) var diskWriteHistory: [Double] = []
     @Published public var isFetchingPublicIP = false
 
+    /// Set while the popup is open. While it is closed, polls read only the temperature sensors behind the headline.
+    public var isPopupVisible = false {
+        didSet {
+            if isPopupVisible && !oldValue {
+                pollOnce()
+            }
+        }
+    }
+
     public let systemInfo: SystemInfo
     public let settings: AppSettings
 
-    private let thermalCollector = ThermalCollector()
+    private let thermalCollector: ThermalCollector
     private let cpuCollector = CPUCollector()
     private let memoryCollector = MemoryCollector()
     private let gpuCollector = GPUCollector()
@@ -41,14 +50,20 @@ public final class TelemetryEngine: ObservableObject {
     private var diskReadBuf = RingBuffer<Double>(capacity: 60)
     private var diskWriteBuf = RingBuffer<Double>(capacity: 60)
 
+    /// The popup can open right before or after a tick. Network and disk rates read as zero when two
+    /// polls are 0.1 s apart or less, so the later one waits until this much time has passed.
+    private static let minimumPollGap: TimeInterval = 0.25
+
     private let pollQueue = DispatchQueue(label: "com.macstats.telemetry", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var cancellables = Set<AnyCancellable>()
     private var lastAlertDate: Date?
     private var isRunning = false
+    private var lastPollUptime: TimeInterval?
 
-    public init(settings: AppSettings) {
+    public init(settings: AppSettings, thermalCollector: ThermalCollector = ThermalCollector()) {
         self.settings = settings
+        self.thermalCollector = thermalCollector
         self.systemInfo = SystemInfo.current
 
         settings.$refreshInterval
@@ -86,19 +101,25 @@ public final class TelemetryEngine: ObservableObject {
         timer = newTimer
     }
 
-    public func pollOnce() {
+    /// With `full`, reads every sensor even while the popup is closed. `completion` gets the published snapshot.
+    public func pollOnce(full: Bool = false, completion: (@MainActor (SystemSnapshot) -> Void)? = nil) {
         pollQueue.async { [weak self] in
-            self?.performPollOnQueue()
+            self?.performPollOnQueue(full: full, completion: completion)
         }
     }
 
-    nonisolated private func performPollOnQueue() {
+    nonisolated private func performPollOnQueue(
+        full: Bool = false,
+        completion: (@MainActor (SystemSnapshot) -> Void)? = nil
+    ) {
         // Capture settings values cleanly from MainActor
         let semaphore = DispatchSemaphore(value: 0)
         var headlineMode: HeadlineTempMode = .peak
         var enabled = Set<MetricModule>(MetricModule.allCases)
         var pCores = 4
         var eCores = 4
+        var computeSensorsOnly = false
+        var pause: TimeInterval = 0
 
         DispatchQueue.main.async { [weak self] in
             if let self {
@@ -106,16 +127,26 @@ public final class TelemetryEngine: ObservableObject {
                 enabled = self.settings.enabledModules
                 pCores = self.systemInfo.performanceCores
                 eCores = self.systemInfo.efficiencyCores
+                computeSensorsOnly = !full && !self.isPopupVisible
+                if let lastPoll = self.lastPollUptime {
+                    pause = Self.minimumPollGap - (ProcessInfo.processInfo.systemUptime - lastPoll)
+                }
             }
             semaphore.signal()
         }
-        _ = semaphore.wait(timeout: .now() + 0.5)
+        // No time limit: opening the popup can keep the main thread busy, and a poll without these values would
+        // use the wrong settings. This cannot deadlock, because the main thread never waits for this queue.
+        semaphore.wait()
+        if pause > 0 {
+            Thread.sleep(forTimeInterval: pause)
+        }
 
         let collected = Self.collectSync(
             enabled: enabled,
             headlineMode: headlineMode,
             pCores: pCores,
             eCores: eCores,
+            computeSensorsOnly: computeSensorsOnly,
             thermalCollector: thermalCollector,
             cpuCollector: cpuCollector,
             memoryCollector: memoryCollector,
@@ -129,6 +160,7 @@ public final class TelemetryEngine: ObservableObject {
 
         DispatchQueue.main.async { [weak self] in
             self?.applySnapshot(collected)
+            completion?(collected)
         }
     }
 
@@ -137,6 +169,7 @@ public final class TelemetryEngine: ObservableObject {
         headlineMode: HeadlineTempMode,
         pCores: Int,
         eCores: Int,
+        computeSensorsOnly: Bool = false,
         thermalCollector: ThermalCollector,
         cpuCollector: CPUCollector,
         memoryCollector: MemoryCollector,
@@ -156,7 +189,11 @@ public final class TelemetryEngine: ObservableObject {
             : PowerSnapshot()
 
         let thermal = (enabled.contains(.thermal) || enabled.contains(.gpu) || enabled.contains(.disk))
-            ? thermalCollector.collect(headlineMode: headlineMode, batteryTempC: battery.temperatureC)
+            ? thermalCollector.collect(
+                headlineMode: headlineMode,
+                batteryTempC: battery.temperatureC,
+                computeOnly: computeSensorsOnly
+            )
             : ThermalSnapshot()
 
         let needProcesses = enabled.contains(.cpu) || enabled.contains(.memory)
@@ -200,6 +237,7 @@ public final class TelemetryEngine: ObservableObject {
 
     private func applySnapshot(_ newSnapshot: SystemSnapshot) {
         snapshot = newSnapshot
+        lastPollUptime = ProcessInfo.processInfo.systemUptime
 
         if let temp = newSnapshot.thermal.headlineTempC {
             thermalBuf.append(temp)

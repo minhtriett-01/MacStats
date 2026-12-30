@@ -82,7 +82,7 @@ public final class MemoryCollector: @unchecked Sendable {
             swapUsedBytes: swapUsed,
             swapTotalBytes: swapTotal,
             pressure: pressure,
-            topProcesses: topMem
+            topProcesses: CPUCollector.resolvePaths(for: topMem)
         )
     }
 }

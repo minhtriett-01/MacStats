@@ -19,7 +19,6 @@ typedef struct {
 typedef struct {
     int32_t pid;
     char name[128];
-    char path[1024];
     uint64_t cpuTimeNs;
     uint64_t residentBytes;
 } MPProcessRaw;
@@ -31,6 +30,11 @@ IOReturn mp_smc_read_key(io_connect_t conn,
                          uint32_t *outType,
                          uint32_t *outSize,
                          uint8_t outBytes[32]);
+// One kernel call instead of two, for a key whose size mp_smc_read_key already returned.
+IOReturn mp_smc_read_bytes(io_connect_t conn,
+                           uint32_t key,
+                           uint32_t dataSize,
+                           uint8_t outBytes[32]);
 IOReturn mp_smc_write_key(io_connect_t conn,
                           uint32_t key,
                           uint32_t dataSize,
@@ -40,7 +44,10 @@ IOReturn mp_smc_key_at_index(io_connect_t conn, uint32_t index, uint32_t *outKey
 
 // MARK: - Apple Silicon IOHID Temperature Sensors
 
-int mp_hid_read_temperatures(MPHIDTempReading *outReadings, int maxCount);
+// Reads only the sensors for whose name `isWanted` returns true.
+int mp_hid_read_temperatures(MPHIDTempReading *outReadings,
+                             int maxCount,
+                             bool (^isWanted)(const char *name) __attribute__((noescape)));
 
 // MARK: - CPU Thermal Throttling (IOPM)
 

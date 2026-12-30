@@ -58,6 +58,11 @@ public enum SensorCategory: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var id: String { rawValue }
 
+    /// CPU, GPU and SoC sensors, the ones the headline temperature is made of.
+    public var isCompute: Bool {
+        self == .cpuPerformance || self == .cpuEfficiency || self == .gpu || self == .soc
+    }
+
     public var labelKey: L10nKey {
         switch self {
         case .cpuPerformance: return .sensorCatCPUPerf
