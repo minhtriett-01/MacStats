@@ -63,9 +63,8 @@ public final class CPUCollector: @unchecked Sendable {
                 let userPct = sum > 0 ? (dUser / sum * 100.0) : 0
                 let sysPct = sum > 0 ? (dSys / sum * 100.0) : 0
 
-                // On Apple Silicon macOS exposes E-cores first in some configs or P-cores first in others;
-                // use perflevel counts cleanly for visual split.
-                let isEff = efficiencyCoreCount > 0 && i >= performanceCoreCount
+                // Position says nothing about the core type: M1 lists its E cores first, Ultra repeats E and P per die.
+                let isEff = CoreTopology.current.isEfficiencyCore(i, cpuCount: Int(numCPUs), efficiencyCoreCount: efficiencyCoreCount)
                 coreUsages.append(CoreUsage(id: i, isEfficiency: isEff, user: userPct, system: sysPct))
             }
 
