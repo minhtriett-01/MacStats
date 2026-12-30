@@ -258,7 +258,7 @@ struct SettingsView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("MacStats")
                             .font(.system(size: 16, weight: .semibold))
-                        Text("v1.0.0")
+                        Text("v1.0.1")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
