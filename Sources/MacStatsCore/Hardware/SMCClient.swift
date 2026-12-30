@@ -34,6 +34,8 @@ public final class SMCClient: @unchecked Sendable {
     private var connection: io_connect_t = IO_OBJECT_NULL
     private var cachedTempKeys: [String]?
     private var cachedPowerKeys: [String]?
+    /// A key's type and size never change, so they are asked for only once.
+    private var cachedKeyInfo: [UInt32: (type: UInt32, size: UInt32)] = [:]
 
     public static let shared = SMCClient()
 
@@ -176,6 +178,7 @@ public final class SMCClient: @unchecked Sendable {
             mp_smc_close(connection)
             connection = IO_OBJECT_NULL
         }
+        cachedKeyInfo.removeAll()
     }
 
     public func readKey(_ key: String) -> SMCValue? {
@@ -191,8 +194,15 @@ public final class SMCClient: @unchecked Sendable {
         var size: UInt32 = 0
         var buf = [UInt8](repeating: 0, count: 32)
         let code = Self.fourCharCode(key)
+        if let info = cachedKeyInfo[code] {
+            if mp_smc_read_bytes(connection, code, info.size, &buf) == kIOReturnSuccess {
+                return SMCValue(key: key, dataType: info.type, dataSize: Int(info.size), bytes: buf)
+            }
+            cachedKeyInfo[code] = nil
+        }
         let kr = mp_smc_read_key(connection, code, &type, &size, &buf)
         guard kr == kIOReturnSuccess, size > 0 else { return nil }
+        cachedKeyInfo[code] = (type, size)
         return SMCValue(key: key, dataType: type, dataSize: Int(size), bytes: buf)
     }
 
@@ -211,7 +221,7 @@ public final class SMCClient: @unchecked Sendable {
         return mp_smc_write_key(connection, code, UInt32(bytes.count), padded)
     }
 
-    public func readAllTemperatures() -> [(key: String, celsius: Double)] {
+    public func readAllTemperatures(where isWanted: (String) -> Bool = { _ in true }) -> [(key: String, celsius: Double)] {
         lock.lock()
         defer { lock.unlock() }
         guard openLocked() else { return [] }
@@ -223,7 +233,7 @@ public final class SMCClient: @unchecked Sendable {
 
         var results: [(key: String, celsius: Double)] = []
         results.reserveCapacity(keys.count)
-        for key in keys {
+        for key in keys where isWanted(key) {
             guard let val = readKeyLocked(key),
                   let temp = val.numericValue,
                   SensorCatalog.isValidTemperature(temp) else {

@@ -123,17 +123,9 @@ IOReturn mp_smc_read_key(io_connect_t conn,
         dataSize = 32;
     }
 
-    memset(&input, 0, sizeof(input));
-    input.key = key;
-    input.keyInfo.dataSize = dataSize;
-    input.data8 = SMC_CMD_READ_BYTES;
-
-    kr = smc_call(conn, &input, &output);
+    kr = mp_smc_read_bytes(conn, key, dataSize, outBytes);
     if (kr != kIOReturnSuccess) {
         return kr;
-    }
-    if (output.result != 0) {
-        return kIOReturnError;
     }
 
     if (outType) {
@@ -142,6 +134,32 @@ IOReturn mp_smc_read_key(io_connect_t conn,
     if (outSize) {
         *outSize = dataSize;
     }
+    return kIOReturnSuccess;
+}
+
+IOReturn mp_smc_read_bytes(io_connect_t conn,
+                           uint32_t key,
+                           uint32_t dataSize,
+                           uint8_t outBytes[32]) {
+    if (conn == IO_OBJECT_NULL || !outBytes || dataSize > 32) {
+        return kIOReturnBadArgument;
+    }
+
+    SMCKeyData_t input;
+    SMCKeyData_t output;
+    memset(&input, 0, sizeof(input));
+    input.key = key;
+    input.keyInfo.dataSize = dataSize;
+    input.data8 = SMC_CMD_READ_BYTES;
+
+    IOReturn kr = smc_call(conn, &input, &output);
+    if (kr != kIOReturnSuccess) {
+        return kr;
+    }
+    if (output.result != 0) {
+        return kIOReturnError;
+    }
+
     memcpy(outBytes, output.bytes, 32);
     return kIOReturnSuccess;
 }
@@ -288,8 +306,10 @@ static IOHIDEventSystemClientRef get_hid_client_locked(void) {
     return g_hid_client;
 }
 
-int mp_hid_read_temperatures(MPHIDTempReading *outReadings, int maxCount) {
-    if (!outReadings || maxCount <= 0) {
+int mp_hid_read_temperatures(MPHIDTempReading *outReadings,
+                             int maxCount,
+                             bool (^isWanted)(const char *name)) {
+    if (!outReadings || maxCount <= 0 || !isWanted) {
         return 0;
     }
 
@@ -319,26 +339,22 @@ int mp_hid_read_temperatures(MPHIDTempReading *outReadings, int maxCount) {
             continue;
         }
 
-        MPHIDEventRef event = IOHIDServiceClientCopyEvent(service, kMPHIDEventTypeTemperature, 0, 0);
-        if (!event) {
-            CFRelease(productProp);
-            continue;
-        }
-
-        double temp = IOHIDEventGetFloatValue(event, kMPHIDEventFieldTemperatureLevel);
-        CFRelease(event);
-
         char nameBuf[64];
         nameBuf[0] = '\0';
         Boolean ok = CFStringGetCString((CFStringRef)productProp, nameBuf, sizeof(nameBuf), kCFStringEncodingUTF8);
         CFRelease(productProp);
+        if (!ok || nameBuf[0] == '\0' || !isWanted(nameBuf)) continue;
 
-        if (ok && nameBuf[0] != '\0') {
-            strncpy(outReadings[written].name, nameBuf, sizeof(outReadings[written].name) - 1);
-            outReadings[written].name[sizeof(outReadings[written].name) - 1] = '\0';
-            outReadings[written].value = temp;
-            written++;
-        }
+        MPHIDEventRef event = IOHIDServiceClientCopyEvent(service, kMPHIDEventTypeTemperature, 0, 0);
+        if (!event) continue;
+
+        double temp = IOHIDEventGetFloatValue(event, kMPHIDEventFieldTemperatureLevel);
+        CFRelease(event);
+
+        strncpy(outReadings[written].name, nameBuf, sizeof(outReadings[written].name) - 1);
+        outReadings[written].name[sizeof(outReadings[written].name) - 1] = '\0';
+        outReadings[written].value = temp;
+        written++;
     }
 
     CFRelease(services);

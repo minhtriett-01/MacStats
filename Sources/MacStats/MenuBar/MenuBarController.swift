@@ -353,11 +353,13 @@ final class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === mainMenu else { return }
+        engine.isPopupVisible = true
         menuHostView?.ensureTrackingArea()
     }
 
     func menuDidClose(_ menu: NSMenu) {
         guard menu === mainMenu else { return }
+        engine.isPopupVisible = false
         activeMenuStatusItem?.menu = nil
         activeMenuStatusItem = nil
     }

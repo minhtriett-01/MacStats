@@ -187,9 +187,7 @@ public enum SensorCatalog {
         let cpuTemps = readings.filter { $0.category == .cpuPerformance || $0.category == .cpuEfficiency }.map(\.celsius)
         let avgCPU = cpuTemps.isEmpty ? nil : cpuTemps.reduce(0, +) / Double(cpuTemps.count)
 
-        let computeTemps = readings.filter {
-            $0.category == .cpuPerformance || $0.category == .cpuEfficiency || $0.category == .gpu || $0.category == .soc
-        }.map(\.celsius)
+        let computeTemps = readings.filter { $0.category.isCompute }.map(\.celsius)
         let peak = computeTemps.max() ?? readings.map(\.celsius).max()
 
         let gpuTemps = readings.filter { $0.category == .gpu }.map(\.celsius)

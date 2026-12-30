@@ -7,10 +7,16 @@ public final class CPUCollector: @unchecked Sendable {
     private var rawList = [MPProcessRaw](repeating: MPProcessRaw(), count: 128)
     private var previousProcTimes: [Int32: UInt64] = [:]
     private var previousSampleDate: Date?
+    private var lastProcesses: [ProcessMetric] = []
 
     public init() {}
 
-    public func collect(performanceCoreCount: Int, efficiencyCoreCount: Int) -> (snapshot: CPUSnapshot, processes: [ProcessMetric]) {
+    /// Without `includeProcesses`, repeats the process list of the last call that had it.
+    public func collect(
+        performanceCoreCount: Int,
+        efficiencyCoreCount: Int,
+        includeProcesses: Bool = true
+    ) -> (snapshot: CPUSnapshot, processes: [ProcessMetric]) {
         var coreUsages: [CoreUsage] = []
         var totalUserTicks: Double = 0
         var totalSystemTicks: Double = 0
@@ -94,7 +100,8 @@ public final class CPUCollector: @unchecked Sendable {
         }
 
         // Processes (shared with MemoryCollector)
-        let processes = collectProcesses()
+        let processes = includeProcesses ? collectProcesses() : lastProcesses
+        lastProcesses = processes
         let topCPU = Array(processes.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(6))
 
         let snapshot = CPUSnapshot(
