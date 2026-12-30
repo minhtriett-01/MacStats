@@ -1,0 +1,4 @@
+module CHardwareBridge {
+    header "CHardwareBridge.h"
+    export *
+}
