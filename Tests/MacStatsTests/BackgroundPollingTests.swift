@@ -122,32 +122,6 @@ final class BackgroundPollingTests: XCTestCase {
         XCTAssertEqual(collector.collect(headlineMode: .peak, batteryTempC: nil, computeOnly: true).headlineTempC, 101)
     }
 
-    func testProcessListScheduleWhilePopupIsClosedAndOpen() {
-        var schedule = ProcessListSchedule()
-        XCTAssertTrue(schedule.isDue(at: 100, popupVisible: false), "The first poll lists processes")
-        for now in stride(from: 102.0, to: 110.0, by: 2.0) {
-            XCTAssertFalse(schedule.isDue(at: now, popupVisible: false))
-        }
-        XCTAssertTrue(schedule.isDue(at: 110, popupVisible: false))
-
-        XCTAssertTrue(schedule.isDue(at: 111, popupVisible: true))
-        XCTAssertTrue(schedule.isDue(at: 113, popupVisible: true))
-        XCTAssertFalse(schedule.isDue(at: 115, popupVisible: false), "The interval starts at the last listing")
-        XCTAssertTrue(schedule.isDue(at: 123, popupVisible: false))
-    }
-
-    func testProcessListIsRepeatedWhenLeftOut() {
-        let collector = CPUCollector()
-        let listed = collector.collect(performanceCoreCount: 1, efficiencyCoreCount: 0)
-        let repeated = collector.collect(performanceCoreCount: 1, efficiencyCoreCount: 0, includeProcesses: false)
-        XCTAssertEqual(repeated.processes.map(\.id), listed.processes.map(\.id))
-        XCTAssertEqual(repeated.snapshot.topProcesses.map(\.id), listed.snapshot.topProcesses.map(\.id))
-        XCTAssertEqual(
-            MemoryCollector().collect(processes: repeated.processes).topProcesses.map(\.id),
-            MemoryCollector().collect(processes: listed.processes).topProcesses.map(\.id)
-        )
-    }
-
     func testRepeatedSMCReadMatchesTheFirstOne() throws {
         let client = SMCClient()
         guard let first = client.readKey("#KEY") else {
@@ -164,14 +138,18 @@ final class BackgroundPollingTests: XCTestCase {
     }
 
     @MainActor
-    func testPollsWhilePopupIsClosedAndOpen() {
+    private func makeEngine(_ sensors: FakeSensors) -> TelemetryEngine {
         let suiteName = "com.macstats.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults, hasBattery: true, fanCount: 0)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!, hasBattery: true, fanCount: 0)
         settings.highTempAlertEnabled = false
+        return TelemetryEngine(settings: settings, thermalCollector: sensors.makeCollector())
+    }
+
+    @MainActor
+    func testPollsWhilePopupIsClosedAndOpen() {
         let sensors = mixedSensors()
-        let engine = TelemetryEngine(settings: settings, thermalCollector: sensors.makeCollector())
+        let engine = makeEngine(sensors)
 
         var pollTimes: [Date] = []
         let timeSink = engine.$snapshot.dropFirst().sink { pollTimes.append($0.timestamp) }
@@ -191,21 +169,52 @@ final class BackgroundPollingTests: XCTestCase {
         XCTAssertEqual(sensorsRead { engine.pollOnce() }, sensors.names, "The first poll is a full one")
         XCTAssertEqual(sensorsRead { engine.pollOnce() }, computeNames)
         XCTAssertEqual(engine.snapshot.thermal.sensors.count, sensors.names.count)
+        // Every poll lists processes: with older lists, a new process would show 0% when the popup opens.
+        // The first list has nothing to compare with and is all 0%, so this cannot be a copy of it
+        XCTAssertTrue(engine.snapshot.cpu.topProcesses.contains { $0.cpuPercent > 0 })
         // The timer never runs here, so this poll can only come from opening the popup
         XCTAssertEqual(sensorsRead { engine.isPopupVisible = true }, sensors.names)
         XCTAssertEqual(sensorsRead { engine.pollOnce() }, sensors.names)
         engine.isPopupVisible = false
         XCTAssertEqual(sensorsRead { engine.pollOnce() }, computeNames)
 
+        // Copy diagnostics asks for a full poll, because the last one may be from hours ago
+        sensors.shift(by: 4)
+        var exported: SystemSnapshot?
+        XCTAssertEqual(sensorsRead { engine.pollOnce(full: true) { exported = $0 } }, sensors.names)
+        XCTAssertEqual(exported?.timestamp, engine.snapshot.timestamp)
+        XCTAssertEqual(
+            exported?.thermal.sensors.map(\.celsius).sorted(),
+            (sensors.hid.map(\.celsius) + sensors.smc.map(\.celsius)).sorted()
+        )
+        XCTAssertEqual(exported?.thermal.batteryTempC, 38)
+        XCTAssertEqual(exported?.disk.ssdTemperatureC, 95)
+        XCTAssertEqual(sensorsRead { engine.pollOnce() }, computeNames)
+
         for history in [
             engine.thermalHistory, engine.cpuHistory, engine.memoryHistory, engine.gpuHistory, engine.batteryWattsHistory,
             engine.powerHistory, engine.netDownHistory, engine.netUpHistory, engine.diskReadHistory, engine.diskWriteHistory
         ] {
-            XCTAssertEqual(history.count, 5, "Every poll adds one point to every history")
+            XCTAssertEqual(history.count, 7, "Every poll adds one point to every history")
         }
         // Closer than 0.1 s apart, network and disk rates would read as zero
         for (earlier, later) in zip(pollTimes, pollTimes.dropFirst()) {
             XCTAssertGreaterThan(later.timeIntervalSince(earlier), 0.1)
         }
+    }
+
+    @MainActor
+    func testPollWaitsForTheSettingsWhileTheMainThreadIsBusy() {
+        let engine = makeEngine(mixedSensors())
+        engine.settings.headlineTempMode = .average
+        let done = expectation(description: "poll")
+        engine.pollOnce { _ in done.fulfill() }
+        // Polls used to go on after 0.5 s, with the default settings and so with the peak temperature
+        Thread.sleep(forTimeInterval: 0.7)
+        wait(for: [done], timeout: 30)
+
+        let thermal = engine.snapshot.thermal
+        XCTAssertNotEqual(thermal.averageCPUTempC, thermal.peakTempC)
+        XCTAssertEqual(thermal.headlineTempC, thermal.averageCPUTempC)
     }
 }

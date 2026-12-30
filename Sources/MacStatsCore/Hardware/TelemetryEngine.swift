@@ -2,21 +2,6 @@ import Foundation
 import Combine
 @preconcurrency import UserNotifications
 
-/// Spaces out process listings while the popup, the only place that shows them, is closed.
-struct ProcessListSchedule {
-    static let backgroundInterval: TimeInterval = 10
-    private var lastListing: TimeInterval?
-
-    /// Whether the poll at `now` should list processes. If so, the next interval starts here.
-    mutating func isDue(at now: TimeInterval, popupVisible: Bool) -> Bool {
-        if !popupVisible, let lastListing, now - lastListing < Self.backgroundInterval {
-            return false
-        }
-        lastListing = now
-        return true
-    }
-}
-
 @MainActor
 public final class TelemetryEngine: ObservableObject {
     @Published public private(set) var snapshot = SystemSnapshot()
@@ -32,7 +17,7 @@ public final class TelemetryEngine: ObservableObject {
     @Published public private(set) var diskWriteHistory: [Double] = []
     @Published public var isFetchingPublicIP = false
 
-    /// Set while the popup is open. While it is closed, polls skip what only the popup shows.
+    /// Set while the popup is open. While it is closed, polls read only the temperature sensors behind the headline.
     public var isPopupVisible = false {
         didSet {
             if isPopupVisible && !oldValue {
@@ -75,7 +60,6 @@ public final class TelemetryEngine: ObservableObject {
     private var lastAlertDate: Date?
     private var isRunning = false
     private var lastPollUptime: TimeInterval?
-    private var processListSchedule = ProcessListSchedule()
 
     public init(settings: AppSettings, thermalCollector: ThermalCollector = ThermalCollector()) {
         self.settings = settings
@@ -117,13 +101,17 @@ public final class TelemetryEngine: ObservableObject {
         timer = newTimer
     }
 
-    public func pollOnce() {
+    /// With `full`, reads every sensor even while the popup is closed. `completion` gets the published snapshot.
+    public func pollOnce(full: Bool = false, completion: (@MainActor (SystemSnapshot) -> Void)? = nil) {
         pollQueue.async { [weak self] in
-            self?.performPollOnQueue()
+            self?.performPollOnQueue(full: full, completion: completion)
         }
     }
 
-    nonisolated private func performPollOnQueue() {
+    nonisolated private func performPollOnQueue(
+        full: Bool = false,
+        completion: (@MainActor (SystemSnapshot) -> Void)? = nil
+    ) {
         // Capture settings values cleanly from MainActor
         let semaphore = DispatchSemaphore(value: 0)
         var headlineMode: HeadlineTempMode = .peak
@@ -131,25 +119,24 @@ public final class TelemetryEngine: ObservableObject {
         var pCores = 4
         var eCores = 4
         var computeSensorsOnly = false
-        var includeProcesses = true
         var pause: TimeInterval = 0
 
         DispatchQueue.main.async { [weak self] in
             if let self {
-                let now = ProcessInfo.processInfo.systemUptime
                 headlineMode = self.settings.headlineTempMode
                 enabled = self.settings.enabledModules
                 pCores = self.systemInfo.performanceCores
                 eCores = self.systemInfo.efficiencyCores
-                computeSensorsOnly = !self.isPopupVisible
-                includeProcesses = self.processListSchedule.isDue(at: now, popupVisible: self.isPopupVisible)
+                computeSensorsOnly = !full && !self.isPopupVisible
                 if let lastPoll = self.lastPollUptime {
-                    pause = Self.minimumPollGap - (now - lastPoll)
+                    pause = Self.minimumPollGap - (ProcessInfo.processInfo.systemUptime - lastPoll)
                 }
             }
             semaphore.signal()
         }
-        _ = semaphore.wait(timeout: .now() + 0.5)
+        // No time limit: opening the popup can keep the main thread busy, and a poll without these values would
+        // use the wrong settings. This cannot deadlock, because the main thread never waits for this queue.
+        semaphore.wait()
         if pause > 0 {
             Thread.sleep(forTimeInterval: pause)
         }
@@ -160,7 +147,6 @@ public final class TelemetryEngine: ObservableObject {
             pCores: pCores,
             eCores: eCores,
             computeSensorsOnly: computeSensorsOnly,
-            includeProcesses: includeProcesses,
             thermalCollector: thermalCollector,
             cpuCollector: cpuCollector,
             memoryCollector: memoryCollector,
@@ -174,6 +160,7 @@ public final class TelemetryEngine: ObservableObject {
 
         DispatchQueue.main.async { [weak self] in
             self?.applySnapshot(collected)
+            completion?(collected)
         }
     }
 
@@ -183,7 +170,6 @@ public final class TelemetryEngine: ObservableObject {
         pCores: Int,
         eCores: Int,
         computeSensorsOnly: Bool = false,
-        includeProcesses: Bool = true,
         thermalCollector: ThermalCollector,
         cpuCollector: CPUCollector,
         memoryCollector: MemoryCollector,
@@ -212,11 +198,7 @@ public final class TelemetryEngine: ObservableObject {
 
         let needProcesses = enabled.contains(.cpu) || enabled.contains(.memory)
         let cpuResult = needProcesses
-            ? cpuCollector.collect(
-                performanceCoreCount: pCores,
-                efficiencyCoreCount: eCores,
-                includeProcesses: includeProcesses
-            )
+            ? cpuCollector.collect(performanceCoreCount: pCores, efficiencyCoreCount: eCores)
             : (CPUSnapshot(), [ProcessMetric]())
 
         let memory = enabled.contains(.memory)

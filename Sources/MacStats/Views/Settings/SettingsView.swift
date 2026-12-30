@@ -307,7 +307,8 @@ struct SettingsView: View {
             HStack {
                 Spacer()
                 Button {
-                    copyDiagnosticsJSON()
+                    // While the popup is closed, the current snapshot repeats older sensor values
+                    engine.pollOnce(full: true) { copyDiagnosticsJSON(of: $0) }
                 } label: {
                     Label(
                         copiedDiagnostics ? settings.t(.copied) : settings.t(.copyDiagnostics),
@@ -373,7 +374,7 @@ struct SettingsView: View {
         }
     }
 
-    private func copyDiagnosticsJSON() {
+    private func copyDiagnosticsJSON(of snapshot: SystemSnapshot) {
         struct Payload: Codable {
             let systemInfo: SystemInfo
             let snapshot: SystemSnapshot
@@ -381,7 +382,7 @@ struct SettingsView: View {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(Payload(systemInfo: engine.systemInfo, snapshot: engine.snapshot)),
+        guard let data = try? encoder.encode(Payload(systemInfo: engine.systemInfo, snapshot: snapshot)),
               let json = String(data: data, encoding: .utf8) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(json, forType: .string)
