@@ -19,7 +19,6 @@ typedef struct {
 typedef struct {
     int32_t pid;
     char name[128];
-    char path[1024];
     uint64_t cpuTimeNs;
     uint64_t residentBytes;
 } MPProcessRaw;

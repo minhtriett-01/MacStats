@@ -4,6 +4,7 @@ import CHardwareBridge
 
 public final class CPUCollector: @unchecked Sendable {
     private var previousTicks: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)] = []
+    private var rawList = [MPProcessRaw](repeating: MPProcessRaw(), count: 128)
     private var previousProcTimes: [Int32: UInt64] = [:]
     private var previousSampleDate: Date?
 
@@ -107,14 +108,18 @@ public final class CPUCollector: @unchecked Sendable {
             loadAverage5: loads[1],
             loadAverage15: loads[2],
             uptimeSeconds: uptime,
-            topProcesses: topCPU
+            topProcesses: Self.resolvePaths(for: topCPU)
         )
         return (snapshot, processes)
     }
 
     private func collectProcesses() -> [ProcessMetric] {
-        var rawList = [MPProcessRaw](repeating: MPProcessRaw(), count: 512)
-        let count = mp_list_processes(&rawList, Int32(rawList.count))
+        var count = mp_list_processes(&rawList, Int32(rawList.count))
+        // A full buffer may have cut the list short: enlarge it, for later polls too, and list again.
+        while Int(count) == rawList.count {
+            rawList = [MPProcessRaw](repeating: MPProcessRaw(), count: rawList.count * 2)
+            count = mp_list_processes(&rawList, Int32(rawList.count))
+        }
         let now = Date()
         let elapsedNs: Double
         if let prev = previousSampleDate {
@@ -148,17 +153,12 @@ public final class CPUCollector: @unchecked Sendable {
                     String(cString: $0)
                 }
             }
-            let path = withUnsafePointer(to: &item.path) {
-                $0.withMemoryRebound(to: CChar.self, capacity: 1024) {
-                    String(cString: $0)
-                }
-            }
 
             metrics.append(
                 ProcessMetric(
                     id: pid,
                     name: name,
-                    path: path,
+                    path: "", // Only the top lists need it, see resolvePaths(for:)
                     cpuPercent: min(800, max(0, cpuPct)),
                     memoryBytes: item.residentBytes
                 )
@@ -167,5 +167,21 @@ public final class CPUCollector: @unchecked Sendable {
 
         previousProcTimes = newTimes
         return metrics
+    }
+
+    /// Fills in the executable paths of a top list. collectProcesses() leaves them out: only the icons of
+    /// visible rows need them, and looking them up for every process on every poll is expensive.
+    static func resolvePaths(for processes: [ProcessMetric]) -> [ProcessMetric] {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return processes.map { process in
+            let length = proc_pidpath(process.id, &buffer, UInt32(buffer.count))
+            return ProcessMetric(
+                id: process.id,
+                name: process.name,
+                path: length > 0 ? String(cString: buffer) : "",
+                cpuPercent: process.cpuPercent,
+                memoryBytes: process.memoryBytes
+            )
+        }
     }
 }

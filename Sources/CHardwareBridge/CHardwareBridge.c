@@ -397,21 +397,19 @@ int mp_list_processes(MPProcessRaw *outList, int maxCount) {
         mach_timebase_info(&timebase);
     }
 
-    int estimatedBytes = proc_listallpids(NULL, 0);
-    if (estimatedBytes <= 0) {
+    // proc_listallpids() returns a number of PIDs, not a number of bytes.
+    int estimatedCount = proc_listallpids(NULL, 0);
+    if (estimatedCount <= 0) {
         return 0;
     }
 
-    int capacity = estimatedBytes / (int)sizeof(pid_t) + 64;
-    if (capacity > 4096) capacity = 4096;
-
+    int capacity = estimatedCount + 64;
     pid_t *pids = (pid_t *)malloc((size_t)capacity * sizeof(pid_t));
     if (!pids) {
         return 0;
     }
 
-    int actualBytes = proc_listallpids(pids, capacity * (int)sizeof(pid_t));
-    int pidCount = actualBytes > 0 ? actualBytes / (int)sizeof(pid_t) : 0;
+    int pidCount = proc_listallpids(pids, capacity * (int)sizeof(pid_t));
     int written = 0;
 
     for (int i = 0; i < pidCount && written < maxCount; i++) {
@@ -427,14 +425,11 @@ int mp_list_processes(MPProcessRaw *outList, int maxCount) {
         MPProcessRaw *entry = &outList[written];
         entry->pid = pid;
         entry->name[0] = '\0';
-        entry->path[0] = '\0';
 
         proc_name(pid, entry->name, (uint32_t)sizeof(entry->name));
         if (entry->name[0] == '\0') {
             continue;
         }
-
-        proc_pidpath(pid, entry->path, (uint32_t)sizeof(entry->path));
 
         uint64_t totalTicks = ti.pti_total_user + ti.pti_total_system;
         if (timebase.denom > 0) {
